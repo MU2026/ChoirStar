@@ -249,6 +249,12 @@ footer a {
 .error button {
   padding: 2px 10px;
 }
+/* Keep page-level messages in view while the library is scrolled. */
+.banner {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+}
 .focus {
   height: 100dvh;
   min-height: 0;

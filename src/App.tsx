@@ -101,7 +101,16 @@ export default function App() {
   const [reloadFallback, setReloadFallback] = useState<{
     id: string;
     page: string;
+    title: string;
+    reason: string;
   } | null>(null);
+  // A dialog, so the choice is visible wherever the piece is in the library.
+  const reloadDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = reloadDialog.current;
+    if (reloadFallback && dialog && !dialog.open) dialog.showModal();
+    if (!reloadFallback && dialog?.open) dialog.close();
+  }, [reloadFallback]);
   const reloadTarget = useRef<string | null>(null);
   const reloadFile = useRef<HTMLInputElement>(null);
   const resultsRef = useRef<NoteResult[]>([]);
@@ -398,10 +407,12 @@ export default function App() {
       f = await fetchReloadFile(p, libRef.current.websites ?? []);
     } catch (e) {
       setNotice("");
-      setError(
-        `Could not download the original score: ${message(e)} The saved score was kept. Choose a downloaded score, or a new ChoirStar website export made with the helper on the signed-in source page.`,
-      );
-      setReloadFallback({ id, page: p.website.page });
+      setReloadFallback({
+        id,
+        page: p.website.page,
+        title: p.title,
+        reason: message(e),
+      });
       setReloading(false);
       return;
     }
@@ -1441,15 +1452,54 @@ export default function App() {
         </header>
       )}
       {error && (
-        <div className="error" role="alert">
+        <div className="error banner" role="alert">
           {error}
           <button aria-label="Dismiss error" onClick={() => setError("")}>
             ×
           </button>
         </div>
       )}
+      <dialog
+        ref={reloadDialog}
+        className="import-warnings-dialog"
+        aria-labelledby="reload-title"
+        onClose={() => setReloadFallback(null)}
+      >
+        {reloadFallback && (
+          <>
+            <h2 id="reload-title">Reload “{reloadFallback.title}”</h2>
+            <p>
+              The score could not be downloaded directly from the source website
+              ({reloadFallback.reason}). Websites that need sign-in do not share
+              it with ChoirStar. The saved score was kept.
+            </p>
+            <p>
+              Choose the downloaded score file, or a new ChoirStar website
+              export made with the Export to ChoirStar helper on the signed-in
+              source page.
+            </p>
+            <div className="row">
+              <button
+                onClick={() => {
+                  reloadTarget.current = reloadFallback.id;
+                  setReloadFallback(null);
+                  reloadFile.current?.click();
+                }}
+              >
+                Choose downloaded file or export
+              </button>
+              {/^https?:\/\//i.test(reloadFallback.page) && (
+                <a href={reloadFallback.page} target="_blank" rel="noreferrer">
+                  Open source website / sign in
+                </a>
+              )}
+              <button onClick={() => setReloadFallback(null)}>Cancel</button>
+            </div>
+          </>
+        )}
+      </dialog>
       {notice && screen !== "practice" && (
-        <div className="notice" role="status">
+        <div className="notice banner" role="status">
           {notice}
         </div>
       )}
@@ -1508,35 +1558,6 @@ export default function App() {
       ) : screen === "prepare" ? (
         <main className="library-home" style={{ zoom: libraryZoom }}>
           <section className="piece-choice panel">
-            {reloadFallback && (
-              <div className="row notice" role="status">
-                {/^https?:\/\//i.test(reloadFallback.page) && (
-                  <a
-                    href={reloadFallback.page}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Open source website / sign in
-                  </a>
-                )}
-                <button
-                  onClick={() => {
-                    reloadTarget.current = reloadFallback.id;
-                    reloadFile.current?.click();
-                  }}
-                >
-                  Choose downloaded file or export
-                </button>
-                <button
-                  onClick={() => {
-                    setReloadFallback(null);
-                    setError("");
-                  }}
-                >
-                  Cancel
-                </button>
-              </div>
-            )}
             {reloading && (
               <p className="muted" role="status">
                 Reloading score…
