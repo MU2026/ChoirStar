@@ -38,7 +38,7 @@ import { usePinchZoom } from "./pinch-zoom";
 import { importScore } from "./score-import";
 import { importPiece } from "./import-piece";
 import { reloadPiece } from "./reload-piece";
-import { fetchReloadFile } from "./reload-source";
+import { fetchReloadFile, reloadFileFromExport } from "./reload-source";
 const initial: Library = {
   version: 1,
   profiles: [],
@@ -359,6 +359,15 @@ export default function App() {
     setError("");
     setNotice("");
     try {
+      if (/\.json$/i.test(f.name)) {
+        // A fresh website export carries the score downloaded with the
+        // source website's sign-in.
+        if (f.size > 120 * 1024 * 1024)
+          throw new Error("Website exports must be smaller than 120 MB.");
+        const piece = libRef.current.pieces.find((p) => p.id === id);
+        if (!piece) throw new Error("This piece is no longer in the library.");
+        f = reloadFileFromExport(piece, await f.text());
+      }
       const imported = await importScore(f);
       const operation = writes.current.then(async () => {
         const next = reloadPiece(libRef.current, id, imported);
@@ -390,7 +399,7 @@ export default function App() {
     } catch (e) {
       setNotice("");
       setError(
-        `Could not download the original score: ${message(e)} The saved score was kept. Choose a downloaded file if the source requires sign-in or blocks direct access.`,
+        `Could not download the original score: ${message(e)} The saved score was kept. Choose a downloaded score, or a new ChoirStar website export made with the helper on the signed-in source page.`,
       );
       setReloadFallback({ id, page: p.website.page });
       setReloading(false);
@@ -1458,7 +1467,7 @@ export default function App() {
       <input
         ref={reloadFile}
         type="file"
-        accept=".mid,.midi,.musicxml,.xml,.nwc,.nwctxt"
+        accept=".mid,.midi,.musicxml,.xml,.nwc,.nwctxt,.json"
         hidden
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -1516,7 +1525,7 @@ export default function App() {
                     reloadFile.current?.click();
                   }}
                 >
-                  Choose downloaded file
+                  Choose downloaded file or export
                 </button>
                 <button
                   onClick={() => {
