@@ -556,6 +556,29 @@ it("keeps a slurred syllable across a bar and repeats the following lyric at the
     });
   }
 });
+it("treats consecutive binary slur starts as one melisma", async () => {
+  // Some files mark every slurred note "start" (slurred to the next note)
+  // instead of start, continue and stop.
+  const note = (slur = 0) => [8, 0, 0, 0, 0, 0, 0, 0, slur, 0, 5];
+  for (const version of [0x14b, 0x200, 0x201]) {
+    const data = binaryStudy(
+      version,
+      1,
+      [note(1), note(1), note(), note()],
+      undefined,
+      [["Zero", " One", " Two"]],
+    );
+    const p = await importNwc(data, "slur-chain.nwc", parse);
+    const ticks = p.parts[0].notes.map((n) => n.tick);
+    expect(
+      p.parts[0].lyrics!.filter((l) => l.text).map((l) => [l.text, l.tick]),
+    ).toEqual([
+      ["Zero", ticks[0]],
+      ["One", ticks[1]],
+      ["Two", ticks[4]],
+    ]);
+  }
+});
 it("honors explicit binary lyric Always/Never overrides", async () => {
   const never = [8, 0, 0, 0, 0, 0, 1, 0, 0, 0, 5];
   const alwaysEnd = [8, 0, 0, 0, 0, 128, 0, 0, 2, 0, 5];

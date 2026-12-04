@@ -459,9 +459,10 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
         let continuingTie = false;
         const alwaysLyric = (f.Opts || "").includes("Lyric=Always");
         const neverLyric = (f.Opts || "").includes("Lyric=Never");
-        const slurContinuation = command.slur
-          ? command.slur === "continue" || command.slur === "stop"
-          : inSlur;
+        // Some files mark every slurred note "start" (slurred to the next
+        // note), so a note after a slurred note is always inside the slur.
+        const slurContinuation =
+          inSlur || command.slur === "continue" || command.slur === "stop";
         const slurOut = command.slur
           ? command.slur === "start" || command.slur === "continue"
           : dur.includes("Slur");
