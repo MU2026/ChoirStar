@@ -5,6 +5,8 @@
 // transposition retained, and neutral commands rather than music21 objects.
 // 2026-11-05: preserve binary lyric slots, including blank verse entries.
 // 2026-11-05: preserve slur states and explicit lyric assignment flags.
+// 2026-12-04: read chords in every supported version, keep a second chord
+// duration, and use the repeat count byte for local repeats only.
 export interface NwcCommand {
   name: string;
   fields: Record<string, string>;
@@ -152,7 +154,9 @@ export function readNwcBinary(bytes: Uint8Array): NwcCommand[] {
               "MasterRepeatClose",
               "Hidden",
             ][style] || "Single",
-          Repeat: String(times),
+          // The count byte belongs to local repeats only; master repeats
+          // always play twice and may store an unrelated value here.
+          ...(style === 5 ? { Repeat: String(times) } : {}),
         },
       };
     }
@@ -254,31 +258,42 @@ export function readNwcBinary(bytes: Uint8Array): NwcCommand[] {
       };
     }
     if (type === 10) {
-      if (version !== 0x14b)
-        throw new Error(
-          "Chords in this NWC binary version require a NWCTXT or MusicXML export.",
-        );
-      const data = r.take(10),
+      // A chord header has the 8 note fields, an optional stem length (2.x)
+      // and a 16-bit member count; the members follow as Note objects.
+      // Verified against real NWC 1.75 and 2.0 files, not a format spec; the
+      // stem-length byte position follows music21 and has not been observed.
+      const data = r.take(8);
+      if (modern && data[7] & 64) r.skip(1);
+      const count = r.u16(),
         notes: NwcCommand[] = [];
-      for (let i = 0; i < data[8]; i++) {
+      if (count < 1 || count > 64) throw new Error("Unsupported NWC chord.");
+      for (let i = 0; i < count; i++) {
         const note = object(nesting + 1);
         if (!note || note.name !== "Note")
           throw new Error("Unsupported NWC chord.");
         notes.push(note);
       }
-      if (
-        !notes.length ||
-        notes.some((n) => n.fields.Dur !== notes[0].fields.Dur)
-      )
+      // Members with a different duration form the second chord voice,
+      // matching NWCTXT Dur2/Pos2.
+      const durations = [...new Set(notes.map((n) => n.fields.Dur))];
+      if (durations.length > 2)
         throw new Error(
-          "NWC chords with unequal voice durations require MusicXML export.",
+          "NWC chords with more than two durations require MusicXML export.",
         );
+      const group = (dur: string) =>
+        notes
+          .filter((n) => n.fields.Dur === dur)
+          .map((n) => n.fields.Pos)
+          .join(",");
       return {
         name: "Chord",
         ...(notes[0].slur ? { slur: notes[0].slur } : {}),
         fields: {
-          Dur: notes[0].fields.Dur,
-          Pos: notes.map((n) => n.fields.Pos).join(","),
+          Dur: durations[0],
+          Pos: group(durations[0]),
+          ...(durations[1]
+            ? { Dur2: durations[1], Pos2: group(durations[1]) }
+            : {}),
           ...(notes[0].fields.Opts ? { Opts: notes[0].fields.Opts } : {}),
         },
       };

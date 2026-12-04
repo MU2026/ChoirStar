@@ -1,17 +1,16 @@
-import { renderScoreSvg } from "./vendor/openvox/core/music/scoreRenderer";
+import {
+  measureSpacingNeeds,
+  renderScoreSvg,
+  type MeasureSpacingNeeds,
+} from "./vendor/openvox/core/music/scoreRenderer";
+import type { ScoreDocument } from "./vendor/openvox/types";
 import { midiToNote } from "./vendor/openvox/core/music/notes";
 import { musicTimeNumber } from "./vendor/bravura/symbols";
 import { staffYForEvent } from "./vendor/openvox/core/music/scoreModel";
 import type { Piece, Part } from "./model";
 
-// The renderer's exported SVG spacing metadata lets
-// overlays follow the engraved rhythm rather than assuming uniform spacing.
-export function notationBar(
-  piece: Piece,
-  part: Part,
-  index: number,
-  width: number,
-) {
+// The ChoirStar piece data for one staff bar, as a renderer document.
+function barScore(piece: Piece, part: Part, index: number) {
   const b = piece.bars[index];
   const key = b.key ?? piece.key;
   const octaveChange = part.clefOctaveChange ?? 0;
@@ -29,25 +28,6 @@ export function notationBar(
     (part.notes.reduce((sum, n) => sum + n.midi, 0) / part.notes.length < 60
       ? "bass"
       : "treble");
-  const headerLeft = Math.max(
-    176,
-    163 +
-      Math.min(
-        7,
-        Math.max(
-          Math.abs(piece.key),
-          ...piece.bars.map((b) => Math.abs(b.key ?? piece.key)),
-        ),
-      ) *
-        14,
-  );
-  const left = Math.max(176, 163 + Math.min(7, Math.abs(key)) * 14);
-  const meterChanged =
-    index > 0 && b.meter.join("/") !== piece.bars[index - 1].meter.join("/");
-  const signatureWidth = meterChanged ? 30 : 0;
-  const noteWidth = width - signatureWidth;
-  const padding = 34;
-  const fullWidth = noteWidth + left + 34;
   // Older MusicXML imports always contain importWarnings (even when empty).
   const midiNotation =
     piece.source === "midi" ||
@@ -115,23 +95,81 @@ export function notationBar(
         tieStart: n.tick + n.length > b.end,
       };
     });
-  let svg = renderScoreSvg(
-    {
-      id: part.id,
-      title: part.name,
-      composer: "",
-      tempo: 60,
-      timeSignature: b.meter,
-      keyFifths: key,
-      notes,
-      clef,
-      minimumMeasures: 1,
-      createdAt: 0,
-      updatedAt: 0,
-    },
-    fullWidth,
-    { measurePadding: padding },
+  const score: ScoreDocument = {
+    id: part.id,
+    title: part.name,
+    composer: "",
+    tempo: 60,
+    timeSignature: b.meter,
+    keyFifths: key,
+    notes,
+    clef,
+    minimumMeasures: 1,
+    measureLengthBeats: (b.end - b.start) / piece.ppq,
+    createdAt: 0,
+    updatedAt: 0,
+  };
+  return { b, key, octaveChange, clef, notes, score, displayPitch };
+}
+
+// Staves are engraved one bar at a time. Sharing every staff's rhythm and
+// accidentals keeps their notes vertically aligned and leaves room for signs.
+const spacingCache = new WeakMap<Piece, Map<number, MeasureSpacingNeeds>>();
+function sharedSpacing(piece: Piece, index: number) {
+  let bars = spacingCache.get(piece);
+  if (!bars) spacingCache.set(piece, (bars = new Map()));
+  let needs = bars.get(index);
+  if (!needs) {
+    needs = { beats: [], accidentalBeats: [] };
+    for (const part of piece.parts) {
+      if (!part.notes.length) continue;
+      const own = measureSpacingNeeds(barScore(piece, part, index).score).get(
+        0,
+      );
+      needs.beats.push(...(own?.beats ?? []));
+      needs.accidentalBeats.push(...(own?.accidentalBeats ?? []));
+    }
+    bars.set(index, needs);
+  }
+  return needs;
+}
+
+// The renderer's exported SVG spacing metadata lets
+// overlays follow the engraved rhythm rather than assuming uniform spacing.
+export function notationBar(
+  piece: Piece,
+  part: Part,
+  index: number,
+  width: number,
+) {
+  const { b, key, octaveChange, clef, notes, score, displayPitch } = barScore(
+    piece,
+    part,
+    index,
   );
+  const headerLeft = Math.max(
+    176,
+    163 +
+      Math.min(
+        7,
+        Math.max(
+          Math.abs(piece.key),
+          ...piece.bars.map((b) => Math.abs(b.key ?? piece.key)),
+        ),
+      ) *
+        14,
+  );
+  const left = Math.max(176, 163 + Math.min(7, Math.abs(key)) * 14);
+  const meterChanged =
+    index > 0 && b.meter.join("/") !== piece.bars[index - 1].meter.join("/");
+  const signatureWidth = meterChanged ? 30 : 0;
+  const noteWidth = width - signatureWidth;
+  const padding = 34;
+  const fullWidth = noteWidth + left + 34;
+  let svg = renderScoreSvg(score, fullWidth, {
+    measurePadding: padding,
+    sharedSpacing: sharedSpacing(piece, index),
+  });
   const anchors = (
     svg.match(/data-beat-anchors="([^"]+)"/)?.[1] ||
     `0,${(b.end - b.start) / piece.ppq}`
@@ -141,8 +179,12 @@ export function notationBar(
   const positions = (svg.match(/data-beat-positions="([^"]+)"/)?.[1] || "0,1")
     .split(",")
     .map(Number);
+  // Drop the renderer's titles and bar numbers; keep tuplet numbers, which
+  // may land on the same heights.
   svg = svg.replace(/<text\b[^>]*>[\s\S]*?<\/text>/g, (text) =>
-    / y="(?:38|66|93)"/.test(text) ? "" : text,
+    / y="(?:38|66|93)"/.test(text) && !text.includes("data-score-tuplet-number")
+      ? ""
+      : text,
   );
   // Compact rows can overlap the otherwise empty SVG margins.
   svg = svg.replace('<rect width="100%" height="100%" fill="#fffdf8"/>', "");

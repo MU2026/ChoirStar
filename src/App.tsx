@@ -34,6 +34,7 @@ import {
 import * as store from "./storage";
 import { noteLabel } from "./vendor/openvox/core/music/notes";
 import { Score } from "./views";
+import { usePinchZoom } from "./pinch-zoom";
 import { importScore } from "./score-import";
 import { importPiece } from "./import-piece";
 import { reloadPiece } from "./reload-piece";
@@ -92,6 +93,10 @@ export default function App() {
   const [noteResults, setNoteResults] = useState<NoteResult[]>([]);
   const [scoreZoom, setScoreZoom] = useState(1);
   const [libraryZoom, setLibraryZoom] = useState(1);
+  usePinchZoom(
+    screen === "practice" ? scoreZoom : libraryZoom,
+    screen === "practice" ? setScoreZoom : setLibraryZoom,
+  );
   const [reloading, setReloading] = useState(false);
   const [reloadFallback, setReloadFallback] = useState<{
     id: string;

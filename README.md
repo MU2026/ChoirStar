@@ -19,7 +19,7 @@ Repeated score imports are skipped with a notice, including renamed copies and m
 
 Completed target notes receive colored **Perfect**, **Great**, **OK**, **Poor** or **Missed** feedback. Pitch and available calibrated onset timing determine the grade; uncertain capture remains unassessed, and observed silence can be marked Missed. Open **Grades** in practice for tolerances and hover or focus individual notes for details. The score stays open after singing, so you can scroll through the performance. History opens saved per-note results in the same view. Timing remains experimental and repeated same-pitch syllables may have unavailable onset estimates.
 
-Use **View → Zoom** in the practice menu to resize the notation and pitch view from 50% to 200%; choose 100% to reset. The choice lasts for the current application session. Large views scroll when the assessed staff and pitch pane cannot fit together in the viewport.
+Use **View → Zoom** in the practice menu, or pinch on a trackpad or touch screen, to resize the notation and pitch view from 50% to 200%; choose 100% to reset. Pinching also zooms the library. The choice lasts for the current application session. Large views scroll when the assessed staff and pitch pane cannot fit together in the viewport.
 
 Organize pieces in folders and subfolders with drag and drop or the move selector, and undo the latest organization change. A shared score can appear in several concert folders. Removing one appearance preserves the others; removing the final appearance asks for confirmation before deleting associated practice data. Existing local singer profiles and their history remain preserved internally.
 

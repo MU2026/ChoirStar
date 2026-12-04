@@ -1669,3 +1669,9 @@ audio {
 .library-root > summary > .folder-title {
   flex: none;
 }
+
+.staff-label .part-controls.mixer-open.detection-off,
+.part-controls.mixer-open.detection-off {
+  flex-basis: 236px;
+  width: 236px;
+}

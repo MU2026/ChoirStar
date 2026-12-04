@@ -59,10 +59,11 @@ const REST_VALUES = [
   { beats: 0.0625, alignment: 0.0625 }
 ];
 
+// ChoirStar, 2026-11-18: cropped pickup bars retain their actual beat span.
 export function scoreTiming(score: ScoreDocument): ScoreTiming {
   const tempo = Math.max(20, score.tempo || 90);
   const beatSeconds = 60 / tempo;
-  const measureBeats = Math.max(0.25, score.timeSignature[0] * (4 / Math.max(1, score.timeSignature[1])));
+  const measureBeats = Math.max(0.0625, score.measureLengthBeats ?? score.timeSignature[0] * (4 / Math.max(1, score.timeSignature[1])));
   return {
     tempo,
     beatSeconds,

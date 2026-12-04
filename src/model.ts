@@ -297,7 +297,7 @@ export function defaults(p: Piece): Settings {
     ),
     initialPitches: true,
     instrument: "piano",
-    speed: 0.8,
+    speed: 1,
     from: 0,
     to: p.bars.length - 1,
     loop: false,

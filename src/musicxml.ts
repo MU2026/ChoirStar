@@ -432,13 +432,21 @@ export function importMusicXml(
       "MusicXML parts have different measure counts. Export a complete score.",
     );
   // Align every part using a shared bar map; shorter voices leave trailing rests.
-  const source = parsed[0].bars.map((b, i) => {
+  const source = parsed[0].bars.map((first, i) => {
     const others = parsed.map((p) => p.bars[i]);
-    if (
-      others.some((o) => o.meter.join() !== b.meter.join() || o.key !== b.key)
-    )
-      throw new Error(
-        "Independent part meters or key signatures are not supported yet.",
+    // Hand-edited scores often forget a signature change in one staff. Each
+    // part keeps its own written pitches; the shared bar uses the most
+    // common signature, preferring the first part on a tie.
+    const signature = (o: Measure) => `${o.meter.join("/")} ${o.key}`;
+    const votes = new Map<string, number>();
+    for (const o of others)
+      votes.set(signature(o), (votes.get(signature(o)) ?? 0) + 1);
+    const b = others.reduce((best, o) =>
+      votes.get(signature(o))! > votes.get(signature(best))! ? o : best,
+    );
+    if (votes.size > 1)
+      warnings.add(
+        "Some parts disagree about the meter or key signature; the most common one is shown.",
       );
     if (new Set(others.map((o) => o.repeat).filter((n) => n > 1)).size > 1)
       throw new Error("Parts disagree about repeat counts.");
@@ -457,7 +465,8 @@ export function importMusicXml(
           others.flatMap((o) => o.sounds).map((s) => [JSON.stringify(s), s]),
         ).values(),
       ],
-      length: b.short && extent > 0 ? extent : Math.max(extent, nominal),
+      short: first.short,
+      length: first.short && extent > 0 ? extent : Math.max(extent, nominal),
       forward: others.some((o) => o.forward),
       forwardNext: others.some((o) => o.forwardNext),
       repeat: Math.max(...others.map((o) => o.repeat)),

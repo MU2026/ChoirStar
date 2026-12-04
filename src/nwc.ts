@@ -127,7 +127,12 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
   }
   if (!staves.length || staves.length > 64)
     throw new Error("NWC must contain between 1 and 64 staves.");
-  const parts = staves.map((staff, i) => {
+  // `barlines`, when given, holds the bar positions most staves agree on.
+  const convert = (
+    staff: (typeof staves)[number],
+    i: number,
+    barlines?: Set<number>,
+  ) => {
     let center = 34,
       hasClef = false,
       clefShift = 0,
@@ -137,7 +142,9 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
       beatType = 4;
     let pending = "",
       used = 0,
+      elapsed = 0,
       measure = 0;
+    const barTimes: number[] = [];
     const measures: string[] = [];
     const accidentals = new Map<number, number>();
     const ties = new Set<string>();
@@ -158,14 +165,19 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
         pending += `<barline location="right"><ending number="${ending}" type="stop"/></barline>`;
       ending = "";
     };
-    const bar = (right = "", left = "") => {
+    const bar = (right = "", left = "", inserted = false) => {
       if (used || right) {
         measures.push(
-          `<measure number="${++measure}"${measure === 1 && used < (DIV * beats * 4) / beatType ? ' implicit="yes"' : ""}>${pending}${right}</measure>`,
+          // NWC never pads a bar: pickups and the bars that complete them
+          // are exactly as long as their notes in every staff.
+          `<measure number="${++measure}"${used < (DIV * beats * 4) / beatType ? ' implicit="yes"' : ""}>${pending}${right}</measure>`,
         );
         pending = "";
+        elapsed += used;
+        barTimes.push(Math.round(elapsed));
         used = 0;
-        accidentals.clear();
+        // An inserted barline is not in this staff, so accidentals carry on.
+        if (!inserted) accidentals.clear();
       }
       pending += left;
       if (measures.length > 20000)
@@ -174,7 +186,7 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
     attrs(
       `<divisions>${DIV}</divisions><time><beats>4</beats><beat-type>4</beat-type></time><key><fifths>0</fifths></key>`,
     );
-    for (const command of staff.commands) {
+    for (const [commandIndex, command] of staff.commands.entries()) {
       const f = command.fields,
         type = command.name;
       if (/^Lyric\d+$/.test(type)) {
@@ -249,12 +261,20 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
         );
         hasClef = true;
         setTranspose();
-      } else if (type === "StaffInstrument") {
-        if (used || measures.length)
-          throw new Error(
-            "NWC instrument changes within a staff require MusicXML export.",
+      } else if (type === "StaffInstrument" || type === "Instrument") {
+        const trans = integer(f.Trans || "0", "transposition", -48, 48);
+        if (used || measures.length) {
+          // A mid-staff sound change only matters if it also transposes.
+          if (trans !== transpose)
+            throw new Error(
+              "NWC transposition changes within a staff require MusicXML export.",
+            );
+          warnings.add(
+            "NWC instrument changes within a staff are ignored; practice playback uses the track instrument.",
           );
-        transpose = integer(f.Trans || "0", "transposition", -48, 48);
+          continue;
+        }
+        transpose = trans;
         setTranspose();
       } else if (type === "TimeSig") {
         const match = /^(\d+)\/(\d+)$/.exec(
@@ -287,7 +307,8 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
         attrs(`<key><fifths>${fifths}</fifths></key>`);
         accidentals.clear();
       } else if (type === "Tempo") {
-        const base = (f.Base || "Quarter").split(",");
+        // NWCTXT writes dotted units as "Quarter Dotted" or "Quarter,Dotted".
+        const base = (f.Base || "Quarter").split(/[,\s]+/);
         const factors: Record<string, number> = {
           Half: 2,
           Quarter: 1,
@@ -305,6 +326,18 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
         const backward = /(?:Local|Master)(?:Repeat)?Close/.test(style),
           forward = /(?:Local|Master)(?:Repeat)?Open/.test(style);
         const times = integer(f.Repeat || "2", "repeat count", 0, 20) || 2;
+        if (
+          barlines &&
+          used &&
+          !backward &&
+          !forward &&
+          ["Single", "Double", "Hidden"].includes(style) &&
+          !barlines.has(Math.round(elapsed + used))
+        ) {
+          // Other staves have no barline here; keep this staff's bar going.
+          accidentals.clear();
+          continue;
+        }
         if (backward || style === "SectionClose") closeEnding();
         bar(
           backward
@@ -346,11 +379,10 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
           attrs("<clef><sign>G</sign><line>2</line></clef>");
           hasClef = true;
         }
-        if (f.Dur2 || f.Pos2)
-          throw new Error(
-            "NWC chords with unequal voice durations require MusicXML export.",
-          );
-        const dur = (f.Dur || "").split(",");
+        if (type !== "Chord" && (f.Dur2 || f.Pos2))
+          throw new Error("Invalid NWC second chord voice.");
+        if (!f.Dur2 !== !f.Pos2)
+          throw new Error("Invalid NWC second chord voice.");
         const values: Record<string, number> = {
           Whole: 4,
           Half: 2,
@@ -360,26 +392,69 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
           "32nd": 0.125,
           "64th": 0.0625,
         };
-        if (!(dur[0] in values))
-          throw new Error("Unsupported NWC note duration.");
+        const duration = (text: string) => {
+          const parts = text.split(",");
+          if (!(parts[0] in values))
+            throw new Error("Unsupported NWC note duration.");
+          const triplet = parts.some((value) =>
+            /^Triplet(?:=(?:First|End))?$/.test(value),
+          );
+          return {
+            parts,
+            triplet,
+            length:
+              values[parts[0]] *
+              DIV *
+              (parts.includes("DblDotted")
+                ? 1.75
+                : parts.includes("Dotted")
+                  ? 1.5
+                  : 1) *
+              (triplet ? 2 / 3 : 1),
+          };
+        };
+        // NWCTXT Dur2/Pos2 is a second chord voice with its own duration.
+        const voices = [
+          { ...duration(f.Dur || ""), pos: f.Pos || "" },
+          ...(f.Dur2 ? [{ ...duration(f.Dur2), pos: f.Pos2 }] : []),
+        ];
+        const dur = voices.flatMap((voice) => voice.parts);
         if (dur.includes("Grace")) {
           warnings.add("NWC grace notes are omitted.");
           continue;
         }
-        const triplet = dur.some((value) =>
-          /^Triplet(?:=(?:First|End))?$/.test(value),
-        );
-        const length =
-          values[dur[0]] *
-          DIV *
-          (dur.includes("DblDotted")
-            ? 1.75
-            : dur.includes("Dotted")
-              ? 1.5
-              : 1) *
-          (triplet ? 2 / 3 : 1);
-        const positions = type === "Rest" ? [""] : (f.Pos || "").split(",");
-        if (!positions.length || positions.length > 64)
+        if (barlines && used && barlines.has(Math.round(elapsed + used)))
+          bar("", "", true);
+        const nominal = (DIV * beats * 4) / beatType;
+        // NWC plays a lone whole rest as a full-bar rest in any meter.
+        const next = staff.commands
+          .slice(commandIndex + 1)
+          .find((c) => /^(Note|Chord|Rest|RestChord|Bar)$/.test(c.name));
+        const barRest =
+          type === "Rest" &&
+          f.Dur === "Whole" &&
+          !used &&
+          (!next || next.name === "Bar");
+        // Like NWC, the shorter voice decides when the next note starts.
+        const length = barRest
+          ? nominal
+          : Math.min(...voices.map((voice) => voice.length));
+        const members = (
+          type === "Rest"
+            ? [{ position: "", length, triplet: voices[0].triplet }]
+            : voices.flatMap((voice) =>
+                voice.pos.split(",").map((position) => ({
+                  position,
+                  // Longer voice notes sound on, but not past the barline.
+                  length: Math.min(
+                    voice.length,
+                    Math.max(length, nominal - used),
+                  ),
+                  triplet: voice.triplet,
+                })),
+              )
+        ).sort((a, b) => a.length - b.length);
+        if (!members.length || members.length > 64)
           throw new Error("Invalid NWC chord size.");
         let continuingTie = false;
         const alwaysLyric = (f.Opts || "").includes("Lyric=Always");
@@ -390,12 +465,16 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
         const slurOut = command.slur
           ? command.slur === "start" || command.slur === "continue"
           : dur.includes("Slur");
-        for (const [index, position] of positions.entries()) {
+        for (const [index, member] of members.entries()) {
+          const position = member.position;
           if (type === "Rest") {
             pending += `<note><rest/><duration>${length}</duration></note>`;
             break;
           }
-          const match = /^([#bnxv]?)(-?\d+)(\^)?$/.exec(position);
+          // Accidental, staff position, optional notehead letter, tie, colour.
+          const match = /^([#bnxv]?)(-?\d+)([A-Za-z]?)(\^)?(?:![0-7])?$/.exec(
+            position,
+          );
           if (!match) throw new Error("Unsupported NWC note position.");
           const pitch = center + integer(match[2], "staff position", -100, 100),
             stepIndex = ((pitch % 7) + 7) % 7;
@@ -419,16 +498,22 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
             ? explicit[match[1]]
             : pendingAlter !== undefined
               ? Number(pendingAlter)
-              : (accidentals.get(pitch) ??
+              : (accidentals.get(stepIndex) ??
                 (keys.includes(step) ? Math.sign(fifths) : 0));
-          if (match[1]) accidentals.set(pitch, alter);
+          // NWC applies an accidental to that note name in every octave
+          // until the barline, unlike standard engraving practice.
+          if (match[1]) accidentals.set(stepIndex, alter);
+          if (match[3])
+            warnings.add(
+              "NWC special noteheads (such as x for spoken notes) are imported as ordinary pitched notes.",
+            );
           const identity = `${pitch}:${alter}`;
           const stop = ties.has(identity);
           if (!index) continuingTie = stop;
           ties.delete(identity);
-          if (match[3]) ties.add(identity);
-          pending += `<note>${index ? "<chord/>" : ""}<pitch><step>${step}</step><alter>${alter}</alter><octave>${octave}</octave></pitch><duration>${length}</duration>${stop ? '<tie type="stop"/>' : ""}${match[3] ? '<tie type="start"/>' : ""}`;
-          if (triplet)
+          if (match[4]) ties.add(identity);
+          pending += `<note>${index ? "<chord/>" : ""}<pitch><step>${step}</step><alter>${alter}</alter><octave>${octave}</octave></pitch><duration>${member.length}</duration>${stop ? '<tie type="stop"/>' : ""}${match[4] ? '<tie type="start"/>' : ""}`;
+          if (member.triplet)
             pending +=
               "<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>";
           if (!index && (slurOut || slurContinuation))
@@ -491,8 +576,28 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
     bar();
     if (!measures.length)
       throw new Error("NWC staff contains no playable notes.");
-    return `<part id="P${i}">${measures.join("")}</part>`;
-  });
+    return {
+      xml: `<part id="P${i}">${measures.join("")}</part>`,
+      barTimes,
+    };
+  };
+  let converted = staves.map((staff, i) => convert(staff, i));
+  if (new Set(converted.map((part) => part.barTimes.length)).size > 1) {
+    // Hand-edited staves sometimes miss or add a barline. Align every staff
+    // to the bar positions that most staves agree on.
+    const votes = new Map<number, number>();
+    for (const part of converted)
+      for (const time of new Set(part.barTimes))
+        votes.set(time, (votes.get(time) ?? 0) + 1);
+    const barlines = new Set(
+      [...votes].filter(([, n]) => n * 2 > staves.length).map(([t]) => t),
+    );
+    converted = staves.map((staff, i) => convert(staff, i, barlines));
+    warnings.add(
+      "Some NWC staves had missing or extra barlines; they were aligned to the other staves.",
+    );
+  }
+  const parts = converted.map((part) => part.xml);
   const text = `<?xml version="1.0"?><score-partwise version="4.0"><work><work-title>${xml(title)}</work-title></work><part-list>${staves.map((s, i) => `<score-part id="P${i}"><part-name>${xml(s.name)}</part-name></score-part>`).join("")}</part-list>${parts.join("")}</score-partwise>`;
   if (text.length > LIMIT)
     throw new Error("Converted NWC exceeds the score size limit.");

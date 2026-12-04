@@ -188,11 +188,12 @@ it("supports twelve parts and quoted separators without executing text", async (
   expect(p.parts).toHaveLength(12);
   expect(p.title).toBe("A | B & <C>");
 });
-it("rejects incomplete navigation, unequal chord voices and malformed text", async () => {
+it("rejects incomplete navigation and malformed text", async () => {
   for (const command of [
     "|Ending|Endings:1",
     "|Flow|Style:DaCapo",
-    "|Chord|Dur:Half|Pos:0|Dur2:4th|Pos2:2",
+    "|Note|Dur:Half|Pos:0|Dur2:4th|Pos2:2",
+    "|Chord|Dur:Half|Pos:0|Dur2:4th",
   ]) {
     await expect(
       importNwc(bytes(score(staff(command))), "bad.nwc", parse),
@@ -671,4 +672,204 @@ it("recognizes NWCTXT triplet boundary markers and preserves the first two notes
   expect(svg).not.toContain('data-event-kind="rest"');
   expect(svg).toContain('data-score-slur="true"');
   expect(svg.match(/data-score-tuplet=/g)).toHaveLength(1);
+});
+
+// The following cases reproduce, with synthetic notes, patterns found in
+// real choir NWC files that previously failed or imported with wrong timing.
+const notes = (part: {
+  notes: { midi: number; tick: number; length: number }[];
+}) => part.notes.map((n) => [n.midi, n.tick / 960, n.length / 960]);
+
+it("reads binary chords in every version, including a second voice duration", async () => {
+  // Chord header: the 8 note fields and a 16-bit member count.
+  const member = (duration: number, pitch: number) => [
+    8,
+    0,
+    0,
+    duration,
+    0,
+    0,
+    0,
+    0,
+    0,
+    pitch,
+    5,
+  ];
+  const chord = [10, 0, 0, 2, 0, 0, 0, 0, 0, 0, 5, 3, 0];
+  for (const version of [0x14b, 0x200, 0x201]) {
+    // Chord members are nested and not counted as staff objects.
+    const data = binaryStudy(version, 1, [
+      [2, 0, 0, 0, 0],
+      [...chord, ...member(2, 0), ...member(2, -2), ...member(1, 2)],
+      member(2, 0),
+      member(2, 0),
+    ]);
+    const chordCommand = readNwcBinary(new Uint8Array(data)).find(
+      (c) => c.name === "Chord",
+    );
+    expect(chordCommand?.fields).toMatchObject({
+      Dur: "4th",
+      Pos: "0,2",
+      Dur2: "Half",
+      Pos2: "-2",
+    });
+    const p = await importNwc(data, "chord.nwc", parse);
+    // The study staff sounds an octave up. The quarter-note voice decides
+    // when the next notes start.
+    expect(notes(p.parts[0]).slice(1)).toEqual([
+      [83, 4, 1],
+      [86, 4, 1],
+      [79, 4, 2],
+      [83, 5, 1],
+      [83, 6, 1],
+    ]);
+  }
+});
+
+it("plays NWCTXT second chord voices without moving later notes", async () => {
+  const p = await importNwc(
+    bytes(
+      score(
+        staff(
+          "|Chord|Dur:Half|Pos:0|Dur2:Whole|Pos2:-4\n|Note|Dur:Half|Pos:1\n|Bar\n" +
+            "|Note|Dur:Half|Pos:0\n|Chord|Dur:4th|Pos:0|Dur2:Whole|Pos2:2\n|Note|Dur:4th|Pos:0",
+        ),
+      ),
+    ),
+    "voices.nwctxt",
+    parse,
+  );
+  expect(notes(p.parts[0])).toEqual([
+    [50, 0, 2],
+    [43, 0, 4],
+    [52, 2, 2],
+    [50, 4, 2],
+    [50, 6, 1],
+    // A long second voice never sounds past its barline.
+    [53, 6, 2],
+    [50, 7, 1],
+  ]);
+});
+
+it("repeats binary master repeats regardless of the local repeat count byte", async () => {
+  const note = [8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5];
+  for (const version of [0x14b, 0x200, 0x201]) {
+    const data = binaryStudy(version, 1, [
+      [2, 0, 0, 0, 0],
+      [2, 0, 0, 6, 1],
+      note,
+      [2, 0, 0, 7, 1],
+      note,
+    ]);
+    const p = await importNwc(data, "master-repeat.nwc", parse);
+    expect(p.bars).toHaveLength(4);
+    const local = readNwcBinary(
+      new Uint8Array(binaryStudy(version, 1, [[2, 0, 0, 5, 3]])),
+    ).find((c) => c.name === "Bar");
+    expect(local?.fields).toEqual({ Style: "LocalRepeatClose", Repeat: "3" });
+  }
+});
+
+it("plays a lone whole rest as a full bar and never pads incomplete bars", async () => {
+  const p = await importNwc(
+    bytes(
+      score(
+        '|AddStaff|Name:"Alto"\n|Clef|Type:Treble\n|TimeSig|Signature:3/4\n' +
+          "|Note|Dur:4th|Pos:0\n|Bar\n|Rest|Dur:Whole\n|Bar\n|Note|Dur:Half|Pos:0\n|Bar\n" +
+          "|Note|Dur:Half,Dotted|Pos:1\n|Bar\n|Note|Dur:4th|Pos:0\n|Rest|Dur:Whole",
+      ),
+    ),
+    "rests.nwctxt",
+    parse,
+  );
+  expect(p.bars.map((b) => (b.end - b.start) / 960)).toEqual([1, 3, 2, 3, 5]);
+  expect(notes(p.parts[0])).toEqual([
+    [71, 0, 1],
+    [71, 4, 2],
+    [72, 6, 3],
+    [71, 9, 1],
+  ]);
+});
+
+it("applies NWC accidentals to every octave of the note name until the barline", async () => {
+  const p = await importNwc(
+    bytes(
+      score(
+        '|AddStaff|Name:"Alto"\n|Clef|Type:Treble\n' +
+          "|Note|Dur:4th|Pos:b-7\n|Note|Dur:4th|Pos:0\n|Note|Dur:4th|Pos:n7\n|Note|Dur:4th|Pos:0\n|Bar\n|Note|Dur:Whole|Pos:0",
+      ),
+    ),
+    "accidentals.nwctxt",
+    parse,
+  );
+  expect(p.parts[0].notes.map((n) => n.midi)).toEqual([58, 70, 83, 71, 71]);
+});
+
+it("accepts NWCTXT tempo, notehead and colour variants", async () => {
+  const p = await importNwc(
+    bytes(
+      score(
+        staff(
+          "|Tempo|Base:Quarter Dotted|Tempo:60\n|Note|Dur:4th|Pos:-3x\n|Note|Dur:4th|Pos:0Y^!2\n|Note|Dur:Half|Pos:0",
+        ),
+      ),
+    ),
+    "variants.nwctxt",
+    parse,
+  );
+  expect(p.tempos[0].bpm).toBe(90);
+  expect(notes(p.parts[0])).toEqual([
+    [45, 0, 1],
+    [50, 1, 3],
+  ]);
+  expect(p.importWarnings?.join(" ")).toContain("noteheads");
+});
+
+it("ignores mid-staff instrument changes unless they transpose", async () => {
+  const change = (trans: number) =>
+    bytes(
+      score(
+        staff(
+          `|Note|Dur:Half|Pos:0\n|Instrument|Name:"Woodblock"|Patch:115|Trans:${trans}\n|Note|Dur:Half|Pos:0`,
+        ),
+      ),
+    );
+  const p = await importNwc(change(0), "instrument.nwctxt", parse);
+  expect(notes(p.parts[0])).toEqual([
+    [50, 0, 2],
+    [50, 2, 2],
+  ]);
+  expect(p.importWarnings?.join(" ")).toContain("instrument changes");
+  await expect(
+    importNwc(change(-12), "transpose.nwctxt", parse),
+  ).rejects.toThrow("transposition");
+});
+
+it("aligns a staff with a missing barline and uses the most common meter", async () => {
+  const voice = (name: string, meter: string, bars: string) =>
+    `|AddStaff|Name:"${name}"\n|Clef|Type:Treble\n|TimeSig|Signature:${meter}\n${bars}`;
+  const full = "|Note|Dur:Half|Pos:0\n|Note|Dur:Half|Pos:1\n";
+  const p = await importNwc(
+    bytes(
+      score(
+        [
+          voice("S", "4/4", `${full}|Bar\n${full}|Bar\n${full}`),
+          // The author forgot one barline and wrote the wrong meter.
+          voice("A", "3/4", `${full}${full}|Bar\n${full}`),
+          voice("T", "4/4", `${full}|Bar\n${full}|Bar\n${full}`),
+        ].join("\n"),
+      ),
+    ),
+    "barlines.nwctxt",
+    parse,
+  );
+  expect(p.bars).toHaveLength(3);
+  expect(p.bars.map((b) => b.meter)).toEqual([
+    [4, 4],
+    [4, 4],
+    [4, 4],
+  ]);
+  expect(notes(p.parts[1])).toEqual(notes(p.parts[0]));
+  expect(p.importWarnings?.join(" ")).toContain("missing or extra barlines");
+  expect(p.importWarnings?.join(" ")).toContain("most common");
 });

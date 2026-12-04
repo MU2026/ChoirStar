@@ -129,7 +129,13 @@ function PartControls({
   onMix: (patch: Partial<Settings["mix"][string]>) => void;
 }) {
   return (
-    <div className={"part-controls" + (open ? " mixer-open" : "")}>
+    <div
+      className={
+        "part-controls" +
+        (open ? " mixer-open" : "") +
+        (!detectionEnabled ? " detection-off" : "")
+      }
+    >
       <button
         className="part-handle"
         aria-expanded={mix?.visible !== false}

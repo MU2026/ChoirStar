@@ -61,6 +61,8 @@ export interface ScoreDocument {
   keyFifths: number;
   clef?: ScoreClef;
   minimumMeasures?: number;
+  // ChoirStar: actual span of a cropped bar, including a short pickup.
+  measureLengthBeats?: number;
   notes: MusicalNoteEvent[];
   createdAt: number;
   updatedAt: number;

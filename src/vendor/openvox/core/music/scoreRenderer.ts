@@ -1,5 +1,7 @@
 // ChoirStar modification, 2026-11-04: traditional Bravura symbols.
 // 2026-11-07: configurable measure padding keeps leading accidentals inside cropped bars.
+// 2026-12-04: tuplet brackets follow the stem side and stay inside the staff area.
+// 2026-12-04: spacing reserves room for accidentals and can be shared by staves.
 import { musicSymbol, musicAccidental, musicTimeNumber } from "../../../bravura/symbols";
 import type { MusicalNoteEvent, ScoreDocument } from '../../types';
 import { parseNoteSpelling, resolveNoteSpelling, staffStepForEvent, synchronizeNotePitch } from './notes';
@@ -14,8 +16,19 @@ import {
   staffYForEvent
 } from './scoreModel';
 
+/** Rhythm positions and accidentals that a measure's spacing must respect. */
+export interface MeasureSpacingNeeds {
+  beats: number[];
+  accidentalBeats: number[];
+}
+
 export interface ScoreRenderOptions {
   measurePadding?: number;
+  /**
+   * Extra spacing needs, merged into every measure. Staves engraved one at a
+   * time pass the needs of all staves so their notes stay vertically aligned.
+   */
+  sharedSpacing?: MeasureSpacingNeeds;
   selectedEventId?: string | null;
   showPitchLabels?: boolean;
   cursorBeat?: number | null;
@@ -75,18 +88,34 @@ interface MeasureSpacingMap {
   positions: number[];
 }
 
+/** Accidentals are drawn left of their notehead; keep clear of the previous one. */
+const ACCIDENTAL_SPACE = 48;
+
+/** Onsets, ends and displayed accidentals of every measure, in render order. */
+export function measureSpacingNeeds(score: ScoreDocument): Map<number, MeasureSpacingNeeds> {
+  const timing = scoreTiming(score);
+  const needs = new Map<number, MeasureSpacingNeeds>();
+  const states = new Map<number, Map<string, -1 | 0 | 1>>();
+  for (const event of buildNotationTimeline(score)) {
+    const need = needs.get(event.measureIndex) || { beats: [], accidentalBeats: [] };
+    needs.set(event.measureIndex, need);
+    const start = Math.max(0, Math.min(timing.measureBeats, event.startBeatInMeasure));
+    need.beats.push(start, Math.max(0, Math.min(timing.measureBeats, start + event.durationBeats)));
+    if (event.isRest) continue;
+    const state = states.get(event.measureIndex) || new Map<string, -1 | 0 | 1>();
+    states.set(event.measureIndex, state);
+    if (accidentalSymbolForEvent(event, score.keyFifths, state)) need.accidentalBeats.push(start);
+  }
+  return needs;
+}
+
 function buildMeasureSpacingMap(
-  events: ReturnType<typeof buildNotationTimeline>,
-  measureIndex: number,
-  measureBeats: number
+  needs: MeasureSpacingNeeds,
+  measureBeats: number,
+  usableWidth: number
 ): MeasureSpacingMap {
   const anchors = new Set<number>([0, measureBeats]);
-  events
-    .filter((event) => event.measureIndex === measureIndex)
-    .forEach((event) => {
-      anchors.add(Math.max(0, Math.min(measureBeats, event.startBeatInMeasure)));
-      anchors.add(Math.max(0, Math.min(measureBeats, event.startBeatInMeasure + event.durationBeats)));
-    });
+  needs.beats.forEach((beat) => anchors.add(Math.max(0, Math.min(measureBeats, beat))));
   const ordered = [...anchors]
     .sort((a, b) => a - b)
     .filter((value, index, values) => index === 0 || value - values[index - 1] > 0.000001);
@@ -99,11 +128,35 @@ function buildMeasureSpacingMap(
     // noteheads, accidentals and flags.
     return Math.sqrt(delta);
   });
-  const total = weights.reduce((sum, weight) => sum + weight, 0) || 1;
+  // A segment ending at a note with an accidental needs room for that sign.
+  const minimums = ordered.slice(1).map((beat): number =>
+    beat < measureBeats - 0.000001 && needs.accidentalBeats.some((accidental) => Math.abs(accidental - beat) < 0.000001)
+      ? ACCIDENTAL_SPACE
+      : 0
+  );
+  const required = minimums.reduce((sum, minimum) => sum + minimum, 0);
+  // When the measure is too narrow for every minimum, shrink them alike.
+  const scale = required > usableWidth * 0.8 ? (usableWidth * 0.8) / required : 1;
+  const widths = weights.map(() => 0);
+  const fixed = new Set<number>();
+  // Give the widest-needing segments their minimum, then share the rest by weight.
+  for (let pass = 0; pass <= weights.length; pass += 1) {
+    const fixedWidth = [...fixed].reduce((sum, index) => sum + minimums[index] * scale, 0);
+    const flexible = weights.reduce((sum, weight, index) => (fixed.has(index) ? sum : sum + weight), 0) || 1;
+    let changed = false;
+    weights.forEach((weight, index) => {
+      widths[index] = fixed.has(index) ? minimums[index] * scale : (weight / flexible) * (usableWidth - fixedWidth);
+      if (!fixed.has(index) && widths[index] < minimums[index] * scale) {
+        fixed.add(index);
+        changed = true;
+      }
+    });
+    if (!changed) break;
+  }
   const positions = [0];
   let cursor = 0;
-  weights.forEach((weight) => {
-    cursor += weight / total;
+  widths.forEach((width) => {
+    cursor += width / usableWidth;
     positions.push(cursor);
   });
   positions[positions.length - 1] = 1;
@@ -434,8 +487,20 @@ export function renderScoreSvg(score: ScoreDocument, width = 1200, options: Scor
   const notePositions = new Map<string, { x: number; y: number; system: number }>();
   const stemPositions = new Map<string, StemGeometry>();
   const spacingByMeasure = new Map<number, MeasureSpacingMap>();
+  const ownNeeds = measureSpacingNeeds(score);
   for (let measureIndex = 0; measureIndex < measureCount; measureIndex += 1) {
-    spacingByMeasure.set(measureIndex, buildMeasureSpacingMap(timeline, measureIndex, timing.measureBeats));
+    const systemStart = Math.floor(measureIndex / measuresPerSystem) * measuresPerSystem;
+    const measureWidth = (staffRight - firstMeasureLeft) / Math.min(measuresPerSystem, measureCount - systemStart);
+    const own = ownNeeds.get(measureIndex) || { beats: [], accidentalBeats: [] };
+    const shared = options.sharedSpacing || { beats: [], accidentalBeats: [] };
+    spacingByMeasure.set(
+      measureIndex,
+      buildMeasureSpacingMap(
+        { beats: [...own.beats, ...shared.beats], accidentalBeats: [...own.accidentalBeats, ...shared.accidentalBeats] },
+        timing.measureBeats,
+        Math.max(24, measureWidth - innerPadding * 2)
+      )
+    );
   }
 
   fragments.push(
@@ -713,14 +778,30 @@ export function renderScoreSvg(score: ScoreDocument, width = 1200, options: Scor
     if (first.position.system !== last.position.system) return;
     const left = first.position.x - 5;
     const right = last.position.x + 5;
-    const y = Math.min(...positioned.map((item) => item.position.y)) - 48;
+    // Engraving convention: put the bracket on the stem side, clear of stems
+    // and noteheads. Keep it within the staff band that cropped bars show
+    // (y 62–192 around a staff at 102–142, lyrics below) so it is never clipped.
+    const stems = positioned.map((item) => stemPositions.get(item.event.id));
+    const upVotes = stems.filter((stem) => stem?.stemUp).length;
+    const downVotes = stems.filter((stem) => stem && !stem.stemUp).length;
+    const above = upVotes >= downVotes;
+    const staffTop = 102 + first.position.system * systemHeight;
+    const extents = positioned.map((item, index) => {
+      const stem = stems[index];
+      if (stem && stem.stemUp === above) return stem.stemEnd;
+      return item.position.y + (above ? -12 : 12);
+    });
+    const y = above
+      ? Math.max(staffTop - 32, Math.min(...extents) - 6)
+      : Math.min(staffTop + 60, Math.max(...extents) + 6);
+    const hook = above ? 7 : -7;
     const actual = group[0].tupletActual || 3;
     fragments.push(
-      `<path d="M ${left} ${y + 7} L ${left} ${y} L ${right} ${y} L ${right} ${y + 7}" fill="none" stroke="#19161d" stroke-width="1.2" data-score-tuplet="${escapeXml(groupId)}"/>`
+      `<path d="M ${left} ${y + hook} L ${left} ${y} L ${right} ${y} L ${right} ${y + hook}" fill="none" stroke="#19161d" stroke-width="1.2" data-score-tuplet="${escapeXml(groupId)}"/>`
     );
     fragments.push(`<rect x="${(left + right) / 2 - 9}" y="${y - 8}" width="18" height="15" rx="4" fill="#fffdf8"/>`);
     fragments.push(
-      `<text x="${(left + right) / 2}" y="${y + 4}" text-anchor="middle" font-family="Georgia,'Times New Roman',serif" font-size="13" font-weight="700" fill="#19161d">${actual}</text>`
+      `<text x="${(left + right) / 2}" y="${y + 4}" text-anchor="middle" font-family="Georgia,'Times New Roman',serif" font-size="13" font-weight="700" fill="#19161d" data-score-tuplet-number="${escapeXml(groupId)}">${actual}</text>`
     );
   });
 
