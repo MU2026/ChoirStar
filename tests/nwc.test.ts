@@ -420,6 +420,32 @@ it("unfolds NWC alternate endings through the shared MusicXML timeline", async (
   );
   expect(p.parts[0].notes.map((n) => n.midi)).toEqual([50, 52, 50, 53]);
 });
+it("closes a final NWC ending that runs to the closing barline", async () => {
+  const p = await importNwc(
+    bytes(
+      score(
+        staff(
+          [
+            "|Bar|Style:MasterRepeatOpen",
+            "|Note|Dur:Whole|Pos:0",
+            "|Bar",
+            "|Ending|Endings:1",
+            "|Note|Dur:Whole|Pos:1",
+            "|Bar|Style:MasterRepeatClose",
+            "|Ending|Endings:2",
+            "|Note|Dur:Whole|Pos:2",
+            "|Bar",
+            "|Note|Dur:Whole|Pos:3",
+            "|Bar",
+          ].join("\n"),
+        ),
+      ),
+    ),
+    "final-ending.nwctxt",
+    parse,
+  );
+  expect(p.parts[0].notes.map((n) => n.midi)).toEqual([50, 52, 50, 53, 55]);
+});
 it("unfolds NWC D.S. al Coda and D.C. al Fine", async () => {
   const p = await importNwc(
     bytes(

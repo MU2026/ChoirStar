@@ -573,6 +573,15 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
           `NWC command ${type} is not supported. Export MusicXML.`,
         );
     }
+    if (ending && !used && measures.length) {
+      // A final ending that runs to a closing barline ends in the last bar,
+      // not in the empty bar after it.
+      measures[measures.length - 1] = measures[measures.length - 1].replace(
+        /<\/measure>$/,
+        `<barline location="right"><ending number="${ending}" type="stop"/></barline></measure>`,
+      );
+      ending = "";
+    }
     closeEnding();
     bar();
     if (!measures.length)
