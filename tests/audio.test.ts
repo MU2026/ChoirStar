@@ -269,8 +269,25 @@ it.each(["piano", "choir", "organ", "strings"] as const)(
     expect(countIn.every((o) => o.type === "sine")).toBe(true);
     ctx.currentTime = e.startTime;
     vi.advanceTimersByTime(25);
-    expect(ctx.createPeriodicWave.mock.calls.length).toBeGreaterThan(1);
-    expect(ctx.createPeriodicWave.mock.calls[1][1]).toEqual(previewHarmonics);
+    // Playback uses the preview's timbre, and a repeated pitch reuses the
+    // same wave table instead of building a new one for every note.
+    const previewWave = ctx.createPeriodicWave.mock.results[0].value;
+    expect(previewWave.imag).toBe(previewHarmonics);
+    const voices = ctx.oscillators.filter(
+      (o) => o.setPeriodicWave.mock.calls.length,
+    );
+    const samePitch = voices.filter(
+      (o) => o.frequency.value === voices[0].frequency.value,
+    );
+    expect(samePitch.length).toBeGreaterThan(1);
+    expect(
+      samePitch.every(
+        (o) => o.setPeriodicWave.mock.calls[0][0] === previewWave,
+      ),
+    ).toBe(true);
+    expect(ctx.createPeriodicWave.mock.calls.length).toBe(
+      new Set(voices.map((o) => o.frequency.value)).size,
+    );
     expect(ctx.oscillators.at(-1).frequency.value).toBeGreaterThan(0);
     e.stopPlayback();
     expect(ctx.oscillators.every((o) => o.stop.mock.calls.length >= 2)).toBe(

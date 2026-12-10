@@ -922,3 +922,203 @@ it("aligns a staff with a missing barline and uses the most common meter", async
   expect(p.importWarnings?.join(" ")).toContain("missing or extra barlines");
   expect(p.importWarnings?.join(" ")).toContain("most common");
 });
+
+// Synthetic reproductions of patterns found in a 451-file member-area
+// collection that previously failed to import.
+const nwctxt = (text: string, name = "study.nwctxt") =>
+  importNwc(bytes(score(text)), name, parse);
+
+it("plays a rest chord's second voice while the rest decides the next onset", async () => {
+  const p = await nwctxt(
+    staff(
+      "|Note|Dur:4th|Pos:0\n|RestChord|Dur:4th|Opts:Stem=Up|Dur2:Half|Pos2:2\n|Note|Dur:Half|Pos:0",
+    ),
+  );
+  expect(notes(p.parts[0])).toEqual([
+    [50, 0, 1],
+    [53, 1, 2],
+    [50, 2, 2],
+  ]);
+});
+
+it("reads binary rest chords with note or nested chord members", async () => {
+  const member = (duration: number, pitch: number) => [
+    8,
+    0,
+    0,
+    duration,
+    0,
+    0,
+    0,
+    0,
+    0,
+    pitch,
+    5,
+  ];
+  const rest = (count: number) => [18, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, count, 0];
+  const chord = [10, 0, 0, 1, 0, 0, 0, 0, 0, 0, 5, 2, 0];
+  for (const version of [0x14b, 0x200]) {
+    const data = binaryStudy(version, 1, [
+      [2, 0, 0, 0, 0],
+      [...rest(1), ...member(1, 0)],
+      [...rest(1), ...chord, ...member(1, 0), ...member(1, 2)],
+      member(2, 0),
+      member(2, 0),
+    ]);
+    const restChords = readNwcBinary(new Uint8Array(data)).filter(
+      (c) => c.name === "RestChord",
+    );
+    expect(restChords.map((c) => c.fields)).toEqual([
+      { Dur: "4th", Dur2: "Half", Pos2: "0" },
+      { Dur: "4th", Dur2: "Half", Pos2: "0,-2" },
+    ]);
+    const p = await importNwc(data, "rest-chord.nwc", parse);
+    expect(notes(p.parts[0]).slice(1)).toEqual([
+      [83, 4, 2],
+      [83, 5, 2],
+      [79, 5, 2],
+      [83, 6, 1],
+      [83, 7, 1],
+    ]);
+  }
+});
+
+it("skips note-less tempo tracks and percussion staves", async () => {
+  const p = await nwctxt(
+    [
+      staff("|Note|Dur:Whole|Pos:0\n|Bar\n|Note|Dur:Whole|Pos:0"),
+      staff("|Rest|Dur:Whole", "Tempo Track"),
+      '|AddStaff|Name:"Body"\n|Clef|Type:Percussion\n|Note|Dur:Whole|Pos:0',
+    ].join("\n"),
+  );
+  expect(p.parts.map((part) => part.name)).toEqual(["Bass"]);
+  expect(p.importWarnings).toEqual(
+    expect.arrayContaining([
+      "NWC percussion staves are skipped.",
+      "NWC staves without notes (such as a tempo track) are skipped, including any tempo changes they hold.",
+    ]),
+  );
+});
+
+it("completes a staff that ends early with rests that keep the repeats", async () => {
+  const p = await nwctxt(
+    [
+      staff(
+        "|Note|Dur:Whole|Pos:0\n|Bar|Style:MasterRepeatOpen\n|Note|Dur:Whole|Pos:1\n|Bar|Style:MasterRepeatClose",
+        "Tenor",
+      ),
+      staff("|Note|Dur:Whole|Pos:0"),
+    ].join("\n"),
+  );
+  expect(notes(p.parts[0])).toEqual([
+    [50, 0, 4],
+    [52, 4, 4],
+    [52, 8, 4],
+  ]);
+  expect(notes(p.parts[1])).toEqual([[50, 0, 4]]);
+  expect(p.importWarnings).toContain(
+    "Some NWC staves end before the others; they were completed with rests.",
+  );
+});
+
+it("carries out a Fine or jump drawn inside a bar at its barline", async () => {
+  const p = await nwctxt(
+    staff(
+      "|Note|Dur:Whole|Pos:0\n|Bar\n|Note|Dur:Half|Pos:1\n|Flow|Style:Fine\n|Rest|Dur:Half\n|Bar\n" +
+        "|Note|Dur:Half|Pos:2\n|Flow|Style:DCalFine\n|Rest|Dur:Half",
+    ),
+  );
+  expect(notes(p.parts[0])).toEqual([
+    [50, 0, 4],
+    [52, 4, 2],
+    [53, 8, 2],
+    [50, 12, 4],
+    [52, 16, 2],
+  ]);
+});
+
+it("accepts C keys, plug-in objects and lone endings", async () => {
+  const p = await nwctxt(
+    staff(
+      "|Key|Signature:C|Tonic:C\n|User|BarLabel.ms|Pos:10|Text:A\n|Note|Dur:Whole|Pos:0\n|Bar\n" +
+        "|Ending|Endings:1\n|Note|Dur:Whole|Pos:1\n|Bar|Style:SectionClose",
+    ),
+  );
+  expect(notes(p.parts[0])).toEqual([
+    [50, 0, 4],
+    [52, 4, 4],
+  ]);
+  expect(p.importWarnings).toContain(
+    "NWC repeat endings without a repeat are ignored; the bars play once.",
+  );
+});
+
+it("plays a local repeat with more than sixteen passes", async () => {
+  const p = await nwctxt(
+    staff(
+      "|Bar|Style:LocalRepeatOpen\n|Note|Dur:Whole|Pos:2\n|Bar|Style:LocalRepeatClose|Repeat:30",
+    ),
+  );
+  expect(p.parts[0].notes).toHaveLength(30);
+});
+
+// Found by comparing the member-area files with the website's MIDI exports.
+it("keeps pitch through binary instrument changes", async () => {
+  const note = [8, 0, 0, 2, 0, 0, 0, 0, 0, 0, 5];
+  for (const version of [0x14b, 0x200]) {
+    const instrument = [
+      4,
+      0,
+      0,
+      0xf8,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      ...(version >= 0x200
+        ? [...Buffer.from("[#001]\0"), 0, 10, 30, 45, 60, 75, 92, 108, 127]
+        : []),
+    ];
+    const p = await importNwc(
+      binaryStudy(version, 1, [[2, 0, 0, 0, 0], instrument, note]),
+      "instrument.nwc",
+      parse,
+    );
+    expect(notes(p.parts[0]).slice(1)).toEqual([[83, 4, 1]]);
+  }
+});
+
+it("ends a second ending where the next master repeat begins", async () => {
+  const p = await nwctxt(
+    staff(
+      "|Bar|Style:MasterRepeatOpen\n|Note|Dur:Whole|Pos:0\n|Bar\n|Ending|Endings:1\n|Note|Dur:Whole|Pos:1\n" +
+        "|Bar|Style:MasterRepeatClose\n|Ending|Endings:2\n|Note|Dur:Whole|Pos:2\n" +
+        "|Bar|Style:MasterRepeatOpen\n|Note|Dur:Whole|Pos:3\n|Bar|Style:MasterRepeatClose",
+    ),
+  );
+  expect(notes(p.parts[0]).map(([midi, start]) => [midi, start])).toEqual([
+    [50, 0],
+    [52, 4],
+    [50, 8],
+    [53, 12],
+    [55, 16],
+    [55, 20],
+  ]);
+});
+
+it("gives no time to binary rests flagged like grace notes", async () => {
+  const graceRest = [9, 0, 0, 1, 0, 0x40, 0, 4, 0x20, 0, 0];
+  const p = await importNwc(
+    binaryStudy(0x200, 1, [
+      [2, 0, 0, 0, 0],
+      graceRest,
+      [8, 0, 0, 2, 0, 0, 0, 0, 0, 0, 5],
+    ]),
+    "grace-rest.nwc",
+    parse,
+  );
+  expect(notes(p.parts[0]).slice(1)).toEqual([[83, 4, 1]]);
+});

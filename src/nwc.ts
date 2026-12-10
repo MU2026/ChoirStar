@@ -56,7 +56,8 @@ export function readNwcText(text: string): NwcCommand[] {
       attributes[key] = part.slice(index + 1);
     }
     commands.push({ name, fields: attributes });
-    if (commands.length > 100000)
+    // Large masses with many staves reach about 100,000 commands.
+    if (commands.length > 250000)
       throw new Error("NWC contains too many notation objects.");
   }
   return commands;
@@ -127,6 +128,29 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
   }
   if (!staves.length || staves.length > 64)
     throw new Error("NWC must contain between 1 and 64 staves.");
+  // Scores converted from MIDI often keep a "Tempo Track" staff of rests.
+  // Percussion staves (such as body percussion) have no sung pitches.
+  const percussion = staves.filter((staff) =>
+    staff.commands.some(
+      (c) => c.name === "Clef" && c.fields.Type === "Percussion",
+    ),
+  );
+  if (percussion.length && percussion.length < staves.length) {
+    staves.splice(
+      0,
+      staves.length,
+      ...staves.filter((staff) => !percussion.includes(staff)),
+    );
+    warnings.add("NWC percussion staves are skipped.");
+  }
+  const sounding = (staff: (typeof staves)[number]) =>
+    staff.commands.some((c) => /^(Note|Chord|RestChord)$/.test(c.name));
+  if (staves.some(sounding) && !staves.every(sounding)) {
+    staves.splice(0, staves.length, ...staves.filter(sounding));
+    warnings.add(
+      "NWC staves without notes (such as a tempo track) are skipped, including any tempo changes they hold.",
+    );
+  }
   // `barlines`, when given, holds the bar positions most staves agree on.
   const convert = (
     staff: (typeof staves)[number],
@@ -160,6 +184,8 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
         `<transpose><chromatic>${transpose + clefShift}</chromatic></transpose>`,
       );
     let ending = "";
+    // NWC carries out jumps and Fine at the barline wherever they are drawn.
+    let jumps = "";
     const closeEnding = () => {
       if (ending)
         pending += `<barline location="right"><ending number="${ending}" type="stop"/></barline>`;
@@ -170,9 +196,10 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
         measures.push(
           // NWC never pads a bar: pickups and the bars that complete them
           // are exactly as long as their notes in every staff.
-          `<measure number="${++measure}"${used < (DIV * beats * 4) / beatType ? ' implicit="yes"' : ""}>${pending}${right}</measure>`,
+          `<measure number="${++measure}"${used < (DIV * beats * 4) / beatType ? ' implicit="yes"' : ""}>${pending}${jumps}${right}</measure>`,
         );
         pending = "";
+        jumps = "";
         elapsed += used;
         barTimes.push(Math.round(elapsed));
         used = 0;
@@ -262,7 +289,11 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
         hasClef = true;
         setTranspose();
       } else if (type === "StaffInstrument" || type === "Instrument") {
-        const trans = integer(f.Trans || "0", "transposition", -48, 48);
+        // Binary instrument changes carry no transposition; keep the current.
+        const trans =
+          type === "Instrument" && f.Trans === undefined
+            ? transpose
+            : integer(f.Trans || "0", "transposition", -48, 48);
         if (used || measures.length) {
           // A mid-staff sound change only matters if it also transposes.
           if (trans !== transpose)
@@ -294,7 +325,10 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
         if (f.Fifths !== undefined)
           fifths = integer(f.Fifths, "key signature", -7, 7);
         else {
-          const keys = (f.Signature || "").split(",").filter(Boolean);
+          // "C" is how NWCTXT writes a key without sharps or flats.
+          const keys = (f.Signature || "")
+            .split(",")
+            .filter((k) => k && k !== "C");
           const sign = keys.every((k) => k.endsWith("#")) ? 1 : -1;
           const standard =
             sign === 1
@@ -325,7 +359,7 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
         const style = f.Style || "Single";
         const backward = /(?:Local|Master)(?:Repeat)?Close/.test(style),
           forward = /(?:Local|Master)(?:Repeat)?Open/.test(style);
-        const times = integer(f.Repeat || "2", "repeat count", 0, 20) || 2;
+        const times = integer(f.Repeat || "2", "repeat count", 0, 99) || 2;
         if (
           barlines &&
           used &&
@@ -338,7 +372,14 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
           accidentals.clear();
           continue;
         }
-        if (backward || style === "SectionClose") closeEnding();
+        // An ending also stops where a new master repeat begins; local
+        // repeats may sit inside an ending.
+        if (
+          backward ||
+          style === "MasterRepeatOpen" ||
+          style === "SectionClose"
+        )
+          closeEnding();
         bar(
           backward
             ? `<barline location="right"><repeat direction="backward" times="${times}"/></barline>`
@@ -348,11 +389,26 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
             : "",
         );
       } else if (type === "Ending") {
+        // An ending with nothing to return to is only a printed bracket;
+        // the single pass plays through it.
+        if (
+          !staff.commands.some(
+            (c) =>
+              (c.name === "Bar" && /RepeatClose/.test(c.fields.Style || "")) ||
+              (c.name === "Flow" &&
+                !["Segno", "Coda"].includes(c.fields.Style)),
+          )
+        ) {
+          warnings.add(
+            "NWC repeat endings without a repeat are ignored; the bars play once.",
+          );
+          continue;
+        }
+        if (!(f.Endings === "D" || /^[1-7](,[1-7])*$/.test(f.Endings || "")))
+          throw new Error("Unsupported NWC ending numbers.");
         closeEnding();
         if (used) bar();
         ending = f.Endings === "D" ? "16" : f.Endings || "";
-        if (!(f.Endings === "D" || /^[1-7](,[1-7])*$/.test(ending)))
-          throw new Error("Unsupported NWC ending numbers.");
         pending += `<barline location="left"><ending number="${ending}"${ending === "16" ? ' choirstar-return-only="yes"' : ""} type="start"/></barline>`;
       } else if (type === "Flow") {
         const styles: Record<string, string> = {
@@ -372,14 +428,25 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
           throw new Error(`Unsupported NWC flow instruction: ${f.Style}.`);
         // Start markers belong to the following measure; jump instructions end one.
         if (["Segno", "Coda"].includes(f.Style) && used) bar();
-        pending += `<direction><sound ${sound}/></direction>`;
-      } else if (type === "Note" || type === "Chord" || type === "Rest") {
+        if (["Segno", "Coda"].includes(f.Style))
+          pending += `<direction><sound ${sound}/></direction>`;
+        else jumps += `<direction><sound ${sound}/></direction>`;
+      } else if (
+        type === "Note" ||
+        type === "Chord" ||
+        type === "Rest" ||
+        type === "RestChord"
+      ) {
         // Use the default only when music starts without an explicit clef.
         if (!hasClef) {
           attrs("<clef><sign>G</sign><line>2</line></clef>");
           hasClef = true;
         }
-        if (type !== "Chord" && (f.Dur2 || f.Pos2))
+        if (
+          type === "RestChord"
+            ? !f.Dur2
+            : type !== "Chord" && (f.Dur2 || f.Pos2)
+        )
           throw new Error("Invalid NWC second chord voice.");
         if (!f.Dur2 !== !f.Pos2)
           throw new Error("Invalid NWC second chord voice.");
@@ -414,8 +481,12 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
           };
         };
         // NWCTXT Dur2/Pos2 is a second chord voice with its own duration.
+        // In a RestChord the first voice is a rest and only Dur2 sounds.
         const voices = [
-          { ...duration(f.Dur || ""), pos: f.Pos || "" },
+          {
+            ...duration(f.Dur || ""),
+            pos: type === "RestChord" ? null : f.Pos || "",
+          },
           ...(f.Dur2 ? [{ ...duration(f.Dur2), pos: f.Pos2 }] : []),
         ];
         const dur = voices.flatMap((voice) => voice.parts);
@@ -443,7 +514,7 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
           type === "Rest"
             ? [{ position: "", length, triplet: voices[0].triplet }]
             : voices.flatMap((voice) =>
-                voice.pos.split(",").map((position) => ({
+                (voice.pos?.split(",") ?? []).map((position) => ({
                   position,
                   // Longer voice notes sound on, but not past the barline.
                   length: Math.min(
@@ -536,6 +607,10 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
                 pending += `<lyric number="${xml(verse)}"><extend type="${slurOut ? "continue" : "stop"}"/></lyric>`;
           pending += "</note>";
         }
+        // A rest chord's notes may outlast its rest; the next note still
+        // starts when the rest ends.
+        if (type === "RestChord" && members[0].length > length)
+          pending += `<backup><duration>${members[0].length - length}</duration></backup>`;
         if (
           type !== "Rest" &&
           (!continuingTie || alwaysLyric) &&
@@ -554,6 +629,8 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
           "StaffProperties",
           "StaffProperties2",
           "Lyrics",
+          // Plug-in objects such as bar labels; they draw but do not sound.
+          "User",
           "Dynamic",
           "DynamicVariance",
           "Text",
@@ -586,10 +663,7 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
     bar();
     if (!measures.length)
       throw new Error("NWC staff contains no playable notes.");
-    return {
-      xml: `<part id="P${i}">${measures.join("")}</part>`,
-      barTimes,
-    };
+    return { measures, barTimes };
   };
   let converted = staves.map((staff, i) => convert(staff, i));
   if (new Set(converted.map((part) => part.barTimes.length)).size > 1) {
@@ -607,11 +681,66 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
       "Some NWC staves had missing or extra barlines; they were aligned to the other staves.",
     );
   }
-  const parts = converted.map((part) => part.xml);
+  if (new Set(converted.map((part) => part.measures.length)).size > 1)
+    padShortParts(converted, warnings);
+  const parts = converted.map(
+    (part, i) => `<part id="P${i}">${part.measures.join("")}</part>`,
+  );
   const text = `<?xml version="1.0"?><score-partwise version="4.0"><work><work-title>${xml(title)}</work-title></work><part-list>${staves.map((s, i) => `<score-part id="P${i}"><part-name>${xml(s.name)}</part-name></score-part>`).join("")}</part-list>${parts.join("")}</score-partwise>`;
   if (text.length > LIMIT)
     throw new Error("Converted NWC exceeds the score size limit.");
   return { text, warnings: [...warnings] };
+}
+// A staff that stops early, or never writes the final rest bars, ends before
+// the others. When its bars match the start of the longest staff, finish it
+// with rest bars that keep the longest staff's meter, repeats and jumps.
+function padShortParts(
+  parts: { measures: string[]; barTimes: number[] }[],
+  warnings: Set<string>,
+) {
+  const longest = parts.reduce((a, b) =>
+    b.measures.length > a.measures.length ? b : a,
+  );
+  for (const part of parts) {
+    const count = part.measures.length;
+    if (
+      count === longest.measures.length ||
+      part.barTimes.some((time, i) => time !== longest.barTimes[i])
+    )
+      continue;
+    for (let i = count; i < longest.measures.length; i++) {
+      const source = longest.measures[i];
+      const open = /^<measure[^>]*>/.exec(source)![0];
+      const length = longest.barTimes[i] - (longest.barTimes[i - 1] ?? 0);
+      const rest = `<note><rest/><duration>${length}</duration></note>`;
+      let body = "",
+        placed = false;
+      const elements =
+        source.match(/<(attributes|direction|note|barline)\b[\s\S]*?<\/\1>/g) ??
+        [];
+      for (const element of elements) {
+        if (element.startsWith("<note")) {
+          if (!placed) body += rest;
+          placed = true;
+        } else if (element.startsWith("<attributes")) {
+          const time = /<time>[\s\S]*?<\/time>/.exec(element);
+          if (time) body += `<attributes>${time[0]}</attributes>`;
+        } else if (element.startsWith("<barline")) {
+          if (!placed && !element.includes('location="left"')) {
+            body += rest;
+            placed = true;
+          }
+          body += element;
+        } else if (/<sound (?!tempo)/.test(element)) body += element;
+      }
+      if (!placed) body += rest;
+      part.measures.push(`${open}${body}</measure>`);
+      part.barTimes.push(longest.barTimes[i]);
+    }
+    warnings.add(
+      "Some NWC staves end before the others; they were completed with rests.",
+    );
+  }
 }
 export async function importNwc(
   data: ArrayBuffer,

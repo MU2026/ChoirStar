@@ -393,7 +393,7 @@ export function importMusicXml(
         (r) => r.getAttribute("direction") === "backward",
       );
       const count = backward
-        ? number(backward.getAttribute("times") || "2", "repeat count", 1, 16)
+        ? number(backward.getAttribute("times") || "2", "repeat count", 1, 99)
         : 1;
       if (!Number.isInteger(count))
         throw new Error("Invalid MusicXML repeat count.");

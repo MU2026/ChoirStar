@@ -47,9 +47,20 @@ export class AudioSession {
   endSeconds = 0;
   speed = 1;
   running = false;
+  // Android Chrome's smallest ("interactive") output buffer underruns and
+  // crackles while the page also draws notation; a slightly larger one holds.
+  static latencyHint: AudioContextLatencyCategory = /Android/i.test(
+    globalThis.navigator?.userAgent ?? "",
+  )
+    ? "balanced"
+    : "interactive";
   async ready() {
-    if (!this.context || this.context.state === "closed")
-      this.context = new AudioContext({ latencyHint: "interactive" });
+    if (!this.context || this.context.state === "closed") {
+      this.context = new AudioContext({
+        latencyHint: AudioSession.latencyHint,
+      });
+      this.waves.clear();
+    }
     await this.context.resume();
     return this.context;
   }
@@ -378,6 +389,23 @@ export class AudioSession {
     schedule();
   }
   private playNodes: AudioNode[] = [];
+  // Building a wave table is costly and each holds large tables, so reuse one
+  // per instrument and pitch instead of creating one for every note.
+  private waves = new Map<string, PeriodicWave>();
+  private wave(type: Instrument, freq: number) {
+    const ctx = this.context!,
+      key = `${type}:${freq}`;
+    let wave = this.waves.get(key);
+    if (!wave) {
+      const harmonics = instrumentHarmonics(type, freq, ctx.sampleRate);
+      wave = ctx.createPeriodicWave(
+        new Float32Array(harmonics.length),
+        harmonics,
+      );
+      this.waves.set(key, wave);
+    }
+    return wave;
+  }
   private tone(
     start: number,
     duration: number,
@@ -394,12 +422,9 @@ export class AudioSession {
       type === "choir" ||
       type === "organ" ||
       type === "strings"
-    ) {
-      const harmonics = instrumentHarmonics(type, freq, ctx.sampleRate);
-      osc.setPeriodicWave(
-        ctx.createPeriodicWave(new Float32Array(harmonics.length), harmonics),
-      );
-    } else osc.type = type;
+    )
+      osc.setPeriodicWave(this.wave(type, freq));
+    else osc.type = type;
     osc.frequency.value = freq;
     const time = Math.max(ctx.currentTime, start),
       end = Math.max(time + 0.02, start + duration);

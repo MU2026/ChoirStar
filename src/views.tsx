@@ -1,7 +1,7 @@
 import { TransportIcon } from "./TransportIcon";
 import { useLayoutEffect, useRef, useState, useMemo, memo } from "react";
 import { highlightedVerse, lyricLayout } from "./lyrics";
-import { notationBar } from "./notation";
+import { minimumBarWidth, notationBar } from "./notation";
 import { noteLabel } from "./vendor/openvox/core/music/notes";
 import { GRADE_COLORS } from "./note-feedback";
 import {
@@ -306,7 +306,9 @@ export function Score({
     (mixerOpen ? (detectionEnabled ? 220 : 192) : 0);
   // Keep the 100% bar width as the zoom baseline, so larger notes also
   // receive more horizontal space instead of being squeezed into four bars.
-  const cellWidth = Math.max(120, (width * zoom - labelWidth) / 4);
+  // On narrow screens, the piece's densest rhythm sets the minimum width.
+  const minimumWidth = useMemo(() => minimumBarWidth(piece), [piece]);
+  const cellWidth = Math.max(minimumWidth, (width * zoom - labelWidth) / 4);
   const tempoTick = tickAt(piece, Math.max(0, time));
   const baseTempo =
     [...piece.tempos].reverse().find((tempo) => tempo.tick <= tempoTick)?.bpm ??

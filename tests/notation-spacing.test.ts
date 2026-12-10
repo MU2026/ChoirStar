@@ -1,7 +1,7 @@
 import { DOMParser } from "@xmldom/xmldom";
 import { expect, it } from "vitest";
 import { importNwc } from "../src/nwc";
-import { notationBar } from "../src/notation";
+import { minimumBarWidth, notationBar } from "../src/notation";
 import { glyphs } from "../src/vendor/bravura/glyphs";
 const parse = (text: string) =>
   new DOMParser().parseFromString(
@@ -62,4 +62,31 @@ it("leaves room for accidentals and keeps staves vertically aligned", async () =
           o.y1 > sign.y0,
       ),
     ).toEqual([]);
+});
+
+it("widens bars for fast rhythms so narrow screens do not overlap notes", async () => {
+  const study = (notes: string) =>
+    importNwc(
+      new TextEncoder().encode(
+        `!NoteWorthyComposer(2.75)\n|SongInfo|Title:"Study"\n|AddStaff|Name:"S"\n|Clef|Type:Treble\n|TimeSig|Signature:4/4\n${notes}\n!NoteWorthyComposer-End`,
+      ).buffer as ArrayBuffer,
+      "study.nwctxt",
+      parse,
+    );
+  const bars = (count: number, dur: string, each: number) =>
+    Array.from(
+      { length: count },
+      () => `|Note|Dur:${dur}|Pos:0\n`.repeat(each) + "|Bar",
+    ).join("\n");
+  const slow = await study(bars(4, "Half", 2));
+  const eighths = await study(bars(4, "8th", 8));
+  const sixteenths = await study(bars(4, "16th", 16));
+  // Slow music keeps the old 120 px floor; faster music gets about 22 px
+  // for every shortest span, plus the bar's padding.
+  expect(minimumBarWidth(slow)).toBe(120);
+  expect(minimumBarWidth(eighths)).toBe(8 * 22 + 34);
+  expect(minimumBarWidth(sixteenths)).toBe(16 * 22 + 34);
+  // One extreme bar among many ordinary ones does not widen every bar.
+  const mixed = await study(bars(19, "Half", 2) + "\n" + bars(1, "32nd", 32));
+  expect(minimumBarWidth(mixed)).toBe(120);
 });

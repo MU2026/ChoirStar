@@ -134,6 +134,56 @@ function sharedSpacing(piece: Piece, index: number) {
   return needs;
 }
 
+// The renderer gives each rhythmic span a width proportional to the square
+// root of its length, so a bar's shortest span shrinks with the bar. Find the
+// bar width at which most bars still give their shortest span about one
+// notehead of clear space; narrow screens otherwise overlap fast notes.
+// Note starts and ends are the renderer's span boundaries (a rest fills a gap).
+const MIN_SPAN = 22,
+  PADDING = 34;
+const minimumWidthCache = new WeakMap<Piece, number>();
+export function minimumBarWidth(piece: Piece) {
+  const cached = minimumWidthCache.get(piece);
+  if (cached !== undefined) return cached;
+  const anchors = piece.bars.map((bar) => new Set([bar.start, bar.end]));
+  const barAt = (tick: number) => {
+    let low = 0,
+      high = piece.bars.length - 1;
+    while (low < high) {
+      const middle = (low + high + 1) >> 1;
+      if (piece.bars[middle].start <= tick) low = middle;
+      else high = middle - 1;
+    }
+    return low;
+  };
+  for (const part of piece.parts)
+    for (const note of part.notes) {
+      const from = barAt(note.tick);
+      const to = barAt(Math.max(note.tick, note.tick + note.length - 1));
+      anchors[from]?.add(note.tick);
+      if (to === from) anchors[from]?.add(note.tick + note.length);
+    }
+  const widths = piece.bars.map((bar, index) => {
+    const ticks = [...anchors[index]]
+      .filter((tick) => tick >= bar.start && tick <= bar.end)
+      .sort((a, b) => a - b);
+    const spans = ticks
+      .slice(1)
+      .map((tick, i) => tick - ticks[i])
+      .filter((span) => span > 0);
+    if (!spans.length) return 0;
+    const shortest = Math.sqrt(Math.min(...spans));
+    const total = spans.reduce((sum, span) => sum + Math.sqrt(span), 0);
+    return (total / shortest) * MIN_SPAN + PADDING;
+  });
+  // A few extreme bars may stay tight rather than widening every bar.
+  widths.sort((a, b) => a - b);
+  const typical = widths[Math.floor((widths.length - 1) * 0.9)] ?? 0;
+  const width = Math.round(Math.min(560, Math.max(120, typical)));
+  minimumWidthCache.set(piece, width);
+  return width;
+}
+
 // The renderer's exported SVG spacing metadata lets
 // overlays follow the engraved rhythm rather than assuming uniform spacing.
 export function notationBar(

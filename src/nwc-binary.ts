@@ -104,7 +104,7 @@ export function readNwcBinary(bytes: Uint8Array): NwcCommand[] {
   const durations = ["Whole", "Half", "4th", "8th", "16th", "32nd", "64th"];
   let objectCount = 0;
   function object(nesting = 0): NwcCommand | null {
-    if (++objectCount > 100000 || nesting > 8)
+    if (++objectCount > 250000 || nesting > 8)
       throw new Error("NWC contains too many notation objects.");
     const type = r.u16();
     r.u8();
@@ -176,10 +176,15 @@ export function readNwcBinary(bytes: Uint8Array): NwcCommand[] {
       };
     }
     if (type === 4) {
+      // An instrument change: 8 bytes (the patch is in bytes 6-7), then in 2.x
+      // a patch name and 9 bytes ending in the dynamic velocities. Comparing
+      // real files with their MIDI exports shows no transposition here.
       r.skip(8);
-      throw new Error(
-        "Mid-score NWC instrument changes are not supported. Export MusicXML.",
-      );
+      if (modern) {
+        r.string();
+        r.skip(9);
+      }
+      return { name: "Instrument", fields: {} };
     }
     if (type === 5) {
       const n = r.u16(),
@@ -235,6 +240,7 @@ export function readNwcBinary(bytes: Uint8Array): NwcCommand[] {
         if (modern && attr & 64) r.skip(1);
       } else {
         dots = data[3];
+        grace = !!(data[4] & 32);
         r.skip(2);
       }
       const lyricMode =
@@ -294,6 +300,47 @@ export function readNwcBinary(bytes: Uint8Array): NwcCommand[] {
           ...(durations[1]
             ? { Dur2: durations[1], Pos2: group(durations[1]) }
             : {}),
+          ...(notes[0].fields.Opts ? { Opts: notes[0].fields.Opts } : {}),
+        },
+      };
+    }
+    if (type === 18) {
+      // A rest chord is a rest (the 8 rest fields) with a second voice of
+      // notes, matching NWCTXT RestChord Dur2/Pos2. Observed in real NWC 2.0
+      // files; the member layout matches ordinary chords.
+      const duration = r.u8();
+      if (!durations[duration]) throw new Error("Invalid NWC note duration.");
+      const data = r.take(5);
+      r.skip(2);
+      // Members are notes or one nested chord holding the sounding voice.
+      const count = r.u16(),
+        notes: NwcCommand[] = [],
+        voice: { dur: string; pos: string }[] = [];
+      if (count < 1 || count > 64)
+        throw new Error("Unsupported NWC rest chord.");
+      for (let i = 0; i < count; i++) {
+        const note = object(nesting + 1);
+        if (!note || (note.name !== "Note" && note.name !== "Chord"))
+          throw new Error("Unsupported NWC rest chord.");
+        notes.push(note);
+        const f = note.fields;
+        voice.push({ dur: f.Dur, pos: f.Pos });
+        if (f.Dur2) voice.push({ dur: f.Dur2, pos: f.Pos2 });
+      }
+      if (new Set(voice.map((v) => v.dur)).size > 1)
+        throw new Error(
+          "NWC rest chords with more than one note duration require MusicXML export.",
+        );
+      return {
+        name: "RestChord",
+        ...(notes[0].slur ? { slur: notes[0].slur } : {}),
+        fields: {
+          Dur:
+            durations[duration] +
+            (data[3] & 1 ? ",DblDotted" : data[3] & 4 ? ",Dotted" : "") +
+            (data[1] & 12 ? ",Triplet" : ""),
+          Dur2: voice[0].dur,
+          Pos2: voice.map((v) => v.pos).join(","),
           ...(notes[0].fields.Opts ? { Opts: notes[0].fields.Opts } : {}),
         },
       };
