@@ -1122,3 +1122,37 @@ it("gives no time to binary rests flagged like grace notes", async () => {
   );
   expect(notes(p.parts[0]).slice(1)).toEqual([[83, 4, 1]]);
 });
+it("drops stray control characters that XML cannot contain", async () => {
+  const note = [8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5];
+  const invalid = /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/;
+  // Binary lyric slots, as in a real file with a stray U+001F.
+  const data = binaryStudy(0x200, 1, [note, note], undefined, [
+    ["One", " \u001f_", " Three"],
+  ]);
+  const commands = readNwcBinary(new Uint8Array(data));
+  expect(nwcToMusicXml(commands, "binary.nwc").text).not.toMatch(invalid);
+  const p = await importNwc(data, "binary.nwc", parse);
+  const ticks = p.parts[0].notes.map((n) => n.tick);
+  expect(
+    p.parts[0]
+      .lyrics!.filter((l) => l.text.trim())
+      .map((l) => [l.text, l.tick]),
+  ).toEqual([
+    ["One", ticks[0]],
+    ["Three", ticks[2]],
+  ]);
+  // NWCTXT lyric and title text.
+  const text = nwcToMusicXml(
+    readNwcText(
+      score(
+        staff(
+          '|Lyric1|Text:"Sing \u001fnow"\n|Note|Dur:Half|Pos:0\n|Note|Dur:Half|Pos:1',
+        ),
+        "Song\u0007",
+      ),
+    ),
+    "text.nwctxt",
+  ).text;
+  expect(text).not.toMatch(invalid);
+  expect(text).toContain("<text>now</text>");
+});

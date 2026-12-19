@@ -2,8 +2,12 @@ import { importMusicXml } from "./musicxml";
 import { nwcDecode, readNwcBinary, type NwcCommand } from "./nwc-binary";
 import type { Piece } from "./model";
 const LIMIT = 20 * 1024 * 1024;
+// XML 1.0 forbids most control characters; NWC text can contain stray ones.
+// eslint-disable-next-line no-control-regex
+const invalidXml = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
 const xml = (text: string) =>
   text
+    .replace(invalidXml, "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -221,7 +225,9 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
           // Binary NWC keeps explicit note slots and puts syllable-joining
           // hyphens before the following syllable. Do not tokenize as prose:
           // even a whitespace-only slot consumes a note in this verse.
-          const slots = command.lyricSyllables.map((slot) => slot.trim());
+          const slots = command.lyricSyllables.map((slot) =>
+            slot.replace(invalidXml, "").trim(),
+          );
           verses.set(
             type.slice(5),
             slots.map((slot, index) => {
@@ -244,7 +250,10 @@ export function nwcToMusicXml(commands: NwcCommand[], filename: string) {
           continue;
         }
         const tokens =
-          (f.Text || "").replace(/\r?\n/g, " ").match(/[^\s-]+-?/g) || [];
+          (f.Text || "")
+            .replace(invalidXml, "")
+            .replace(/\r?\n/g, " ")
+            .match(/[^\s-]+-?/g) || [];
         let continuing = false;
         verses.set(
           type.slice(5),
